@@ -30,6 +30,25 @@ size_t LLMClient::WriteCallback(void* contents, size_t size, size_t nmemb, void*
     return size * nmemb;
 }
 
+// The text of an Anthropic Messages reply. A reply is a list of blocks, and the
+// first one is not always text: a model that thinks (Claude Sonnet 5.5, Opus
+// 5.5) puts a "thinking" block first, whose "text" is absent. Every "text"
+// block is joined in order; anything else is skipped. Empty when there is none.
+std::string LLMClient::anthropicText(const nlohmann::json& reply) {
+    std::string out;
+    auto c = reply.find("content");
+    if (c == reply.end() || !c->is_array()) return out;
+    for (const auto& block : *c) {
+        if (!block.is_object()) continue;
+        auto type = block.find("type");
+        auto text = block.find("text");
+        if (type == block.end() || !type->is_string() || *type != "text") continue;
+        if (text == block.end() || !text->is_string()) continue;
+        out += text->get<std::string>();
+    }
+    return out;
+}
+
 LLMProvider LLMClient::parseProvider(const std::string& provider_str) {
     std::string lower = provider_str;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
@@ -448,9 +467,8 @@ std::optional<std::string> LLMClient::generateAnthropic(const std::string& promp
 
     try {
         auto j = nlohmann::json::parse(response.value());
-        if (j.contains("content") && !j["content"].empty()) {
-            return j["content"][0]["text"].get<std::string>();
-        }
+        auto text = anthropicText(j);
+        if (!text.empty()) return text;
     } catch (const std::exception& e) {
         std::cerr << "LLM: Failed to parse Anthropic response: " << e.what() << std::endl;
     }
@@ -622,9 +640,8 @@ std::optional<std::string> LLMClient::generateAnthropicVision(const std::string&
 
     try {
         auto j = nlohmann::json::parse(response.value());
-        if (j.contains("content") && !j["content"].empty()) {
-            return j["content"][0]["text"].get<std::string>();
-        }
+        auto text = anthropicText(j);
+        if (!text.empty()) return text;
     } catch (const std::exception& e) {
         std::cerr << "LLM: Failed to parse Anthropic vision response: " << e.what() << std::endl;
     }

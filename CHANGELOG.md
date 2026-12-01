@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.8.1 (2026-12-01)
+
+### Fixed
+- **An Anthropic reply that thinks first is read.** `generate` and
+  `generateVision` took the text of the first content block, and a model that
+  thinks (Claude Sonnet 5.5, Opus 5.5) puts a thinking block first, so every
+  call failed with `type_error.302`. Every text block is now joined in order and
+  any other block is skipped (`LLMClient::anthropicText`).
+
 ## v1.8.0 (2026-11-25)
 
 ### Added

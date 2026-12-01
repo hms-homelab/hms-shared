@@ -22,6 +22,24 @@ TEST_CASE("anthropicAuthHeader -defaults to Anthropic's own x-api-key", "[llm][a
     REQUIRE(LLMClient::anthropicAuthHeader(c) == "x-api-key: k1");
 }
 
+TEST_CASE("anthropicText -a thinking block first, then text", "[llm][anthropic]") {
+    // Claude Sonnet 5.5's reply shape: the thinking block has no "text", and
+    // reading content[0]["text"] threw type_error.302 (cpapdash-ai, 2026-12-01).
+    const auto reply = json::parse(R"({"content":[
+        {"type":"thinking","thinking":"...","signature":"s"},
+        {"type":"text","text":"Your night ","citations":null},
+        {"type":"text","text":"was steady."}],"stop_reason":"end_turn"})");
+    REQUIRE(LLMClient::anthropicText(reply) == "Your night was steady.");
+}
+
+TEST_CASE("anthropicText -no text block, nulls and junk read as empty", "[llm][anthropic]") {
+    REQUIRE(LLMClient::anthropicText(json::parse(R"({"content":[{"type":"redacted_thinking","data":"x"}]})")).empty());
+    REQUIRE(LLMClient::anthropicText(json::parse(R"({"content":[{"type":"text","text":null}]})")).empty());
+    REQUIRE(LLMClient::anthropicText(json::parse(R"({"content":null})")).empty());
+    REQUIRE(LLMClient::anthropicText(json::parse(R"({"type":"error"})")).empty());
+    REQUIRE(LLMClient::anthropicText(json::parse(R"({"content":["x",1]})")).empty());
+}
+
 TEST_CASE("anthropicAuthHeader -bearer sends Authorization and no x-api-key", "[llm][auth]") {
     LLMConfig c;
     c.api_key = "k2";

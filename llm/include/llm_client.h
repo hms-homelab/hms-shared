@@ -333,6 +333,11 @@ public:
     /// "Authorization: Bearer <key>" for "bearer", else "x-api-key: <key>".
     static std::string anthropicAuthHeader(const LLMConfig& config);
 
+    /// The text of an Anthropic Messages reply: every "text" block joined in
+    /// order, any other block (thinking, redacted_thinking, tool_use) skipped.
+    /// Empty when the reply holds no text block.
+    static std::string anthropicText(const nlohmann::json& reply);
+
     /**
      * Load prompt template from file, replacing {placeholder} tokens.
      *
