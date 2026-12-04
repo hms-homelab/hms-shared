@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(hms_shared VERSION 1.9.0 LANGUAGES CXX)
+project(hms_shared VERSION 1.9.1 LANGUAGES CXX)
 
 # C++17 on Linux, C++20 elsewhere, as hms-cpap does: the distributions build
 # libpqxx as C++17, and its headers declare other symbols under C++20, so a

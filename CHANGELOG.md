@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.1 - 2026-12-04
 
 ### Fixed
 - **`DbPool` quotes its connection-string values.** A password with a space
