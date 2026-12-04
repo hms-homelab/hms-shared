@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (on v1.6.18)
+## v1.9.0 (2026-12-03)
 
 ### Added
 - **A publish tap.** `MqttClient::setPublishTap(fn)` sees every publish of
@@ -13,6 +13,69 @@
   broker gets this.
 - **`canPublish()`**: true when the broker is connected or a tap is set. For
   deciding whether to publish; `isConnected()` still reports the broker alone.
+
+## v1.8.1 (2026-12-01)
+
+### Fixed
+- **An Anthropic reply that thinks first is read.** `generate` and
+  `generateVision` took the text of the first content block, and a model that
+  thinks (Claude Sonnet 5.5, Opus 5.5) puts a thinking block first, so every
+  call failed with `type_error.302`. Every text block is now joined in order and
+  any other block is skipped (`LLMClient::anthropicText`).
+
+## v1.8.0 (2026-11-25)
+
+### Added
+- **Every call reports what it was billed for.** New `LLMUsage` (fresh input,
+  cache write, cache read, output, and `reported`) on `LLMToolResponse` and
+  `LLMResponse`, filled by `generateWithTools`, `generateStream` and
+  `generateStreamWithTools` for all four providers. Cache write and cache read
+  are kept apart, because a prefix that is written on every call instead of
+  read looks the same in one input total and costs many times more.
+  Providers that fold cached tokens into their prompt count (OpenAI, Gemini)
+  have them subtracted from `input_tokens`, so nothing is counted twice.
+  `reported` is false when the provider sent no usage: the zeros then mean
+  "unknown", not "free".
+- `tool_format::parseUsage(provider, body)` and
+  `tool_format::feedStreamUsage(provider, line, usage)`, testable with no HTTP.
+
+### Changed
+- OpenAI-compatible streams ask for `stream_options: {include_usage: true}`,
+  without which they report no usage at all. The last chunk then carries
+  `usage` and empty `choices`, which the text and tool parsers already skip.
+
+## v1.7.0 (2026-11-25)
+
+### Added
+- **Bearer auth for Anthropic-compatible endpoints.** `LLMConfig::auth_scheme`
+  (default `"x-api-key"`) selects how the ANTHROPIC provider presents its key.
+  `"bearer"` sends `Authorization: Bearer <key>` instead, which servers that
+  speak the Messages API but reject `x-api-key` (for example ollama.com's
+  `/v1/messages`) require. Applies to `generate`, `generateVision`,
+  `generateWithTools` and `generateStream`. New static
+  `LLMClient::anthropicAuthHeader(config)` builds the header line. The default
+  is unchanged, so existing callers send exactly what they sent before.
+
+## v1.6.19 (2026-10-07)
+
+### Added
+- **Prompt caching for Anthropic tool loops.** `LLMConfig::prompt_cache`
+  (default off) adds a top-level `cache_control: {type: ephemeral}` to
+  `generateWithTools` requests, which the API places on the last cacheable
+  block. A tool loop resends the system prompt, the tool list and the whole
+  conversation on every turn; with caching on, the unchanged prefix is billed
+  at the cache-read rate. Off by default because a one-shot call would pay the
+  cache write for nothing.
+
+### Fixed
+- **Anthropic tool loops send the assistant turn back as it came.** The
+  assistant message was rebuilt from its text and tool calls, which dropped
+  any `thinking` block. Current Claude models think by default and expect
+  those blocks returned unchanged in the next turn of a tool loop.
+  `parseAnthropicToolResponse` now keeps the response's content array in
+  `LLMToolResponse::provider_content`; set it on the assistant `ChatMessage`
+  (`provider_content`) and `buildAnthropicMessages` sends it verbatim. A
+  message without it is built as before.
 
 ## v1.6.18 (2026-10-04)
 

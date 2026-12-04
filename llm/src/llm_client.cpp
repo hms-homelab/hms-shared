@@ -30,6 +30,25 @@ size_t LLMClient::WriteCallback(void* contents, size_t size, size_t nmemb, void*
     return size * nmemb;
 }
 
+// The text of an Anthropic Messages reply. A reply is a list of blocks, and the
+// first one is not always text: a model that thinks (Claude Sonnet 5.5, Opus
+// 5.5) puts a "thinking" block first, whose "text" is absent. Every "text"
+// block is joined in order; anything else is skipped. Empty when there is none.
+std::string LLMClient::anthropicText(const nlohmann::json& reply) {
+    std::string out;
+    auto c = reply.find("content");
+    if (c == reply.end() || !c->is_array()) return out;
+    for (const auto& block : *c) {
+        if (!block.is_object()) continue;
+        auto type = block.find("type");
+        auto text = block.find("text");
+        if (type == block.end() || !type->is_string() || *type != "text") continue;
+        if (text == block.end() || !text->is_string()) continue;
+        out += text->get<std::string>();
+    }
+    return out;
+}
+
 LLMProvider LLMClient::parseProvider(const std::string& provider_str) {
     std::string lower = provider_str;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
@@ -48,6 +67,13 @@ std::string LLMClient::providerName(LLMProvider provider) {
         case LLMProvider::ANTHROPIC: return "anthropic";
     }
     return "unknown";
+}
+
+std::string LLMClient::anthropicAuthHeader(const LLMConfig& config) {
+    std::string lower = config.auth_scheme;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    if (lower == "bearer") return "Authorization: Bearer " + config.api_key;
+    return "x-api-key: " + config.api_key;
 }
 
 std::string LLMClient::loadPromptFile(const std::string& filepath) {
@@ -415,7 +441,7 @@ std::optional<std::string> LLMClient::generateGemini(const std::string& prompt) 
 // ─── ANTHROPIC ──────────────────────────────────────────────────────────────
 // POST /v1/messages
 // {"model":"…","max_tokens":1024,"messages":[{"role":"user","content":"…"}]}
-// Headers: x-api-key, anthropic-version
+// Headers: x-api-key (or Authorization: Bearer, LLMConfig::auth_scheme), anthropic-version
 // Response: {"content":[{"text":"…"}]}
 
 std::optional<std::string> LLMClient::generateAnthropic(const std::string& prompt) {
@@ -429,7 +455,7 @@ std::optional<std::string> LLMClient::generateAnthropic(const std::string& promp
 
     struct curl_slist* headers = nullptr;
     headers = curl_slist_append(headers, "Content-Type: application/json");
-    std::string api_header = "x-api-key: " + config_.api_key;
+    std::string api_header = anthropicAuthHeader(config_);
     headers = curl_slist_append(headers, api_header.c_str());
     headers = curl_slist_append(headers, "anthropic-version: 2023-06-01");
 
@@ -441,9 +467,8 @@ std::optional<std::string> LLMClient::generateAnthropic(const std::string& promp
 
     try {
         auto j = nlohmann::json::parse(response.value());
-        if (j.contains("content") && !j["content"].empty()) {
-            return j["content"][0]["text"].get<std::string>();
-        }
+        auto text = anthropicText(j);
+        if (!text.empty()) return text;
     } catch (const std::exception& e) {
         std::cerr << "LLM: Failed to parse Anthropic response: " << e.what() << std::endl;
     }
@@ -603,7 +628,7 @@ std::optional<std::string> LLMClient::generateAnthropicVision(const std::string&
 
     struct curl_slist* headers = nullptr;
     headers = curl_slist_append(headers, "Content-Type: application/json");
-    std::string api_header = "x-api-key: " + config_.api_key;
+    std::string api_header = anthropicAuthHeader(config_);
     headers = curl_slist_append(headers, api_header.c_str());
     headers = curl_slist_append(headers, "anthropic-version: 2023-06-01");
 
@@ -615,9 +640,8 @@ std::optional<std::string> LLMClient::generateAnthropicVision(const std::string&
 
     try {
         auto j = nlohmann::json::parse(response.value());
-        if (j.contains("content") && !j["content"].empty()) {
-            return j["content"][0]["text"].get<std::string>();
-        }
+        auto text = anthropicText(j);
+        if (!text.empty()) return text;
     } catch (const std::exception& e) {
         std::cerr << "LLM: Failed to parse Anthropic vision response: " << e.what() << std::endl;
     }
@@ -720,7 +744,7 @@ LLMToolResponse LLMClient::generateWithTools(
             if (!am.system_prompt.empty()) {
                 req["system"] = am.system_prompt;
             }
-            std::string api_header = "x-api-key: " + config_.api_key;
+            std::string api_header = anthropicAuthHeader(config_);
             headers = curl_slist_append(headers, api_header.c_str());
             headers = curl_slist_append(headers, "anthropic-version: 2023-06-01");
             break;
@@ -741,6 +765,7 @@ LLMToolResponse LLMClient::generateWithTools(
     // One place, after the switch, so a provider added later cannot be given
     // tools and quietly miss its forcing field.
     tool_format::applyToolChoice(req, config_.provider, force_tool);
+    tool_format::applyPromptCache(req, config_.provider, config_.prompt_cache);
 
     std::string body = req.dump();
     auto response = httpPost(url, body, headers, abort_flag);
@@ -809,6 +834,8 @@ LLMResponse LLMClient::generateStream(const std::vector<ChatMessage>& messages,
             req["messages"] = tool_format::buildOpenAIMessages(messages);
             req["temperature"] = config_.temperature;
             req["max_completion_tokens"] = config_.max_tokens;
+            // Without it an OpenAI-compatible stream reports no usage at all.
+            req["stream_options"] = {{"include_usage", true}};
             std::string auth = "Authorization: Bearer " + config_.api_key;
             headers = curl_slist_append(headers, auth.c_str());
             break;
@@ -823,7 +850,7 @@ LLMResponse LLMClient::generateStream(const std::vector<ChatMessage>& messages,
             if (!am.system_prompt.empty()) {
                 req["system"] = am.system_prompt;
             }
-            std::string api_header = "x-api-key: " + config_.api_key;
+            std::string api_header = anthropicAuthHeader(config_);
             headers = curl_slist_append(headers, api_header.c_str());
             headers = curl_slist_append(headers, "anthropic-version: 2023-06-01");
             break;
@@ -846,6 +873,7 @@ LLMResponse LLMClient::generateStream(const std::vector<ChatMessage>& messages,
     bool consumer_stopped = false;
 
     auto on_line = [&](const std::string& line) -> bool {
+        tool_format::feedStreamUsage(config_.provider, line, result.usage);
         auto delta = tool_format::parseStreamLine(config_.provider, line);
         if (!delta) return true;
         full += *delta;
@@ -913,6 +941,7 @@ LLMToolResponse LLMClient::generateStreamWithTools(const std::vector<ChatMessage
     req["tools"] = tool_format::buildOpenAITools(tools);
     req["temperature"] = config_.temperature;
     req["max_completion_tokens"] = config_.max_tokens;
+    req["stream_options"] = {{"include_usage", true}};
     tool_format::applyToolChoice(req, config_.provider, force_tool);
 
     struct curl_slist* headers = nullptr;
@@ -925,6 +954,7 @@ LLMToolResponse LLMClient::generateStreamWithTools(const std::vector<ChatMessage
     bool consumer_stopped = false;
 
     auto on_line = [&](const std::string& line) -> bool {
+        tool_format::feedStreamUsage(config_.provider, line, result.usage);
         auto delta = parser.feed(line);
         if (!delta) return true;
         full += *delta;
@@ -1131,6 +1161,11 @@ void applyToolChoice(json& req, LLMProvider provider, const std::string& tool) {
     }
 }
 
+void applyPromptCache(json& req, LLMProvider provider, bool enabled) {
+    if (!enabled || provider != LLMProvider::ANTHROPIC) return;
+    req["cache_control"] = {{"type", "ephemeral"}};
+}
+
 json buildAnthropicTools(const std::vector<ToolDefinition>& tools) {
     json arr = json::array();
     for (const auto& t : tools) {
@@ -1233,7 +1268,11 @@ AnthropicMessageResult buildAnthropicMessages(const std::vector<ChatMessage>& me
             continue;
         }
 
-        if (m.role == "assistant" && !m.tool_calls.empty()) {
+        if (m.role == "assistant" && m.provider_content.is_array() && !m.provider_content.empty()) {
+            // The blocks as the model returned them: a thinking block rebuilt
+            // or dropped is one the API will not accept back.
+            result.messages.push_back({{"role", "assistant"}, {"content", m.provider_content}});
+        } else if (m.role == "assistant" && !m.tool_calls.empty()) {
             json content = json::array();
             if (!m.content.empty()) {
                 content.push_back({{"type", "text"}, {"text", m.content}});
@@ -1333,6 +1372,7 @@ LLMToolResponse parseOllamaToolResponse(const json& j) {
         }
     }
     result.stop_reason = result.tool_calls.empty() ? "stop" : "tool_calls";
+    result.usage = parseUsage(LLMProvider::OLLAMA, j);
     return result;
 }
 
@@ -1362,6 +1402,7 @@ LLMToolResponse parseOpenAIToolResponse(const json& j) {
             }
         }
     }
+    result.usage = parseUsage(LLMProvider::OPENAI, j);
     return result;
 }
 
@@ -1372,6 +1413,7 @@ LLMToolResponse parseAnthropicToolResponse(const json& j) {
         result.stop_reason = j["stop_reason"].get<std::string>();
     }
     if (j.contains("content")) {
+        result.provider_content = j["content"];
         for (const auto& block : j["content"]) {
             if (block["type"] == "text") {
                 result.text = block["text"].get<std::string>();
@@ -1384,6 +1426,7 @@ LLMToolResponse parseAnthropicToolResponse(const json& j) {
             }
         }
     }
+    result.usage = parseUsage(LLMProvider::ANTHROPIC, j);
     return result;
 }
 
@@ -1408,6 +1451,7 @@ LLMToolResponse parseGeminiToolResponse(const json& j) {
             }
         }
     }
+    result.usage = parseUsage(LLMProvider::GEMINI, j);
     return result;
 }
 
@@ -1533,6 +1577,136 @@ std::optional<std::string> parseStreamLine(LLMProvider provider, const std::stri
 
     if (text.empty()) return std::nullopt;
     return text;
+}
+
+// ─── Usage parsing ─────────────────────────────────────────────────────────
+
+namespace {
+
+long long count(const json& obj, const char* key) {
+    if (!obj.is_object()) return 0;
+    auto it = obj.find(key);
+    if (it == obj.end() || !it->is_number()) return 0;
+    return it->get<long long>();
+}
+
+bool has(const json& obj, const char* key) {
+    return obj.is_object() && obj.contains(key) && obj[key].is_number();
+}
+
+// OpenAI's usage object, from a whole body or the last stream chunk.
+LLMUsage openAIUsage(const json& u) {
+    LLMUsage out;
+    if (!u.is_object()) return out;
+    long long cached = 0;
+    if (auto d = u.find("prompt_tokens_details"); d != u.end()) cached = count(*d, "cached_tokens");
+    const long long prompt = count(u, "prompt_tokens");
+    out.cache_read_tokens = cached;
+    out.input_tokens      = prompt > cached ? prompt - cached : 0;
+    out.output_tokens     = count(u, "completion_tokens");
+    out.reported          = has(u, "prompt_tokens") || has(u, "completion_tokens");
+    return out;
+}
+
+LLMUsage geminiUsage(const json& m) {
+    LLMUsage out;
+    if (!m.is_object()) return out;
+    const long long cached = count(m, "cachedContentTokenCount");
+    const long long prompt = count(m, "promptTokenCount");
+    out.cache_read_tokens = cached;
+    out.input_tokens      = prompt > cached ? prompt - cached : 0;
+    out.output_tokens     = count(m, "candidatesTokenCount") + count(m, "thoughtsTokenCount");
+    out.reported          = has(m, "promptTokenCount") || has(m, "candidatesTokenCount");
+    return out;
+}
+
+// Anthropic: every count it states overwrites ours. message_delta restates the
+// output count cumulatively and sometimes the input counts too.
+void anthropicFold(const json& u, LLMUsage& into) {
+    if (!u.is_object()) return;
+    bool any = false;
+    if (has(u, "input_tokens"))                { into.input_tokens       = count(u, "input_tokens"); any = true; }
+    if (has(u, "cache_creation_input_tokens")) { into.cache_write_tokens = count(u, "cache_creation_input_tokens"); any = true; }
+    if (has(u, "cache_read_input_tokens"))     { into.cache_read_tokens  = count(u, "cache_read_input_tokens"); any = true; }
+    if (has(u, "output_tokens"))               { into.output_tokens      = count(u, "output_tokens"); any = true; }
+    if (any) into.reported = true;
+}
+
+}  // namespace
+
+LLMUsage parseUsage(LLMProvider provider, const json& j) {
+    LLMUsage out;
+    if (!j.is_object()) return out;
+    switch (provider) {
+        case LLMProvider::OLLAMA:
+            out.input_tokens  = count(j, "prompt_eval_count");
+            out.output_tokens = count(j, "eval_count");
+            out.reported      = has(j, "prompt_eval_count") || has(j, "eval_count");
+            break;
+        case LLMProvider::OPENAI:
+            if (j.contains("usage")) out = openAIUsage(j["usage"]);
+            break;
+        case LLMProvider::ANTHROPIC:
+            if (j.contains("usage")) anthropicFold(j["usage"], out);
+            break;
+        case LLMProvider::GEMINI:
+            if (j.contains("usageMetadata")) out = geminiUsage(j["usageMetadata"]);
+            break;
+    }
+    return out;
+}
+
+void feedStreamUsage(LLMProvider provider, const std::string& line, LLMUsage& into) {
+    std::string payload;
+    if (provider == LLMProvider::OLLAMA) {
+        if (line.empty()) return;
+        payload = line;
+    } else {
+        auto p = ssePayload(line);
+        if (!p || *p == "[DONE]") return;
+        payload = *p;
+    }
+    json j;
+    try {
+        j = json::parse(payload);
+    } catch (const std::exception&) {
+        return;
+    }
+    if (!j.is_object()) return;
+
+    switch (provider) {
+        case LLMProvider::OLLAMA:
+            // Only the final frame carries counts.
+            if (j.value("done", false)) {
+                auto u = parseUsage(provider, j);
+                if (u.reported) into = u;
+            }
+            break;
+        case LLMProvider::OPENAI:
+            // The usage chunk has empty choices; every other chunk has
+            // "usage": null or no usage at all.
+            if (j.contains("usage") && j["usage"].is_object()) {
+                auto u = openAIUsage(j["usage"]);
+                if (u.reported) into = u;
+            }
+            break;
+        case LLMProvider::ANTHROPIC: {
+            const std::string type = j.value("type", "");
+            if (type == "message_start" && j.contains("message")) {
+                const auto& m = j["message"];
+                if (m.is_object() && m.contains("usage")) anthropicFold(m["usage"], into);
+            } else if (type == "message_delta" && j.contains("usage")) {
+                anthropicFold(j["usage"], into);
+            }
+            break;
+        }
+        case LLMProvider::GEMINI:
+            if (j.contains("usageMetadata")) {
+                auto u = geminiUsage(j["usageMetadata"]);
+                if (u.reported) into = u;
+            }
+            break;
+    }
 }
 
 std::optional<std::string> OpenAIToolStream::feed(const std::string& line) {

@@ -26,7 +26,7 @@ enum class LLMProvider {
     OLLAMA,     // Ollama native: <endpoint>/api/generate (no auth)
     OPENAI,     // ANY OpenAI-compatible server: <endpoint>/v1/chat/completions (Bearer)
     GEMINI,     // Google Gemini: <endpoint>/v1beta/models/{model}:generateContent (API key)
-    ANTHROPIC   // Claude: <endpoint>/v1/messages (x-api-key header)
+    ANTHROPIC   // Claude: <endpoint>/v1/messages (x-api-key, or Bearer via auth_scheme)
 };
 
 /**
@@ -44,6 +44,16 @@ struct LLMConfig {
     long timeout_seconds = 120;
     long connect_timeout_seconds = 10;
     int keep_alive_seconds = 0;   // Ollama only: 0 = unload model after call (evict from VRAM)
+    /// Anthropic only: mark the request for prompt caching (a top-level
+    /// cache_control, which the API places on the last cacheable block). Worth
+    /// it for a tool loop that resends the same prefix every turn; a one-shot
+    /// call pays the cache write for nothing.
+    bool prompt_cache = false;
+    /// Anthropic only: how the key is presented. "x-api-key" (the default,
+    /// Anthropic's own header) or "bearer" (`Authorization: Bearer <key>`),
+    /// which an Anthropic-compatible endpoint such as ollama.com's
+    /// /v1/messages requires. Anything else is treated as "x-api-key".
+    std::string auth_scheme = "x-api-key";
 };
 
 /**
@@ -55,12 +65,39 @@ struct LLMImage {
 };
 
 /**
+ * The tokens ONE call was billed for, as the provider reported them.
+ *
+ * Four separate counts, because they are priced separately and a caching bug
+ * shows only in the split: a prefix that should be READ from the cache on every
+ * call but is WRITTEN each time costs many times more and looks the same in a
+ * single "input" total.
+ *
+ * `input_tokens` is fresh input only. Providers that fold cached tokens into
+ * their prompt count (OpenAI's prompt_tokens, Gemini's promptTokenCount) have
+ * them subtracted here, so the four always add up to what was sent and received
+ * with nothing counted twice. Ollama reports no cache, so its two cache counts
+ * stay 0.
+ *
+ * `reported` is false when the provider sent no usage at all. The counts are
+ * then 0, which a caller must not read as "free": it should estimate.
+ */
+struct LLMUsage {
+    long long input_tokens = 0;
+    long long cache_write_tokens = 0;
+    long long cache_read_tokens = 0;
+    long long output_tokens = 0;   // thinking included where the provider counts it there
+    bool reported = false;
+};
+
+/**
  * Response from a vision/generate call with metadata
  */
 struct LLMResponse {
     std::optional<std::string> text;
     bool was_aborted = false;
     double elapsed_seconds = 0;
+    /// generateStream only: what the provider billed for this call.
+    LLMUsage usage;
 };
 
 /**
@@ -89,6 +126,11 @@ struct ChatMessage {
     std::string content;
     std::vector<ToolCall> tool_calls;   // when role=="assistant"
     std::string tool_call_id;           // when role=="tool"
+    /// Anthropic only, role=="assistant": the content blocks exactly as the
+    /// model returned them (LLMToolResponse::provider_content). When set they
+    /// are sent back as they are instead of being rebuilt from content and
+    /// tool_calls, which keeps the thinking blocks a tool loop must return.
+    nlohmann::json provider_content;
 };
 
 /**
@@ -100,9 +142,16 @@ struct LLMToolResponse {
     bool was_aborted = false;
     double elapsed_seconds = 0;
     std::string stop_reason;      // "end_turn", "tool_use", "stop", etc.
+    /// Anthropic, non-streaming only: the response's content array as it came
+    /// (thinking, text and tool_use blocks). Hand it back on the assistant
+    /// ChatMessage of the next turn.
+    nlohmann::json provider_content;
     /// generateStreamWithTools only: the StreamCallback returned false. `text`
     /// then holds what had arrived up to that point, which the caller has seen.
     bool stopped_by_consumer = false;
+    /// What the provider billed for this call (generateWithTools and
+    /// generateStreamWithTools).
+    LLMUsage usage;
 };
 
 /**
@@ -279,6 +328,15 @@ public:
      * Get provider display name
      */
     static std::string providerName(LLMProvider provider);
+
+    /// The Anthropic auth header line for `config.auth_scheme`:
+    /// "Authorization: Bearer <key>" for "bearer", else "x-api-key: <key>".
+    static std::string anthropicAuthHeader(const LLMConfig& config);
+
+    /// The text of an Anthropic Messages reply: every "text" block joined in
+    /// order, any other block (thinking, redacted_thinking, tool_use) skipped.
+    /// Empty when the reply holds no text block.
+    static std::string anthropicText(const nlohmann::json& reply);
 
     /**
      * Load prompt template from file, replacing {placeholder} tokens.
