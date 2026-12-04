@@ -38,6 +38,81 @@ jobs:
       - name: Test
         run: cd build && ctest --output-on-failure
 
+  # ── Coverage gate ──────────────────────────────────────────────────────────
+  # Every test, the broker and database ones included, in a gcc --coverage
+  # build; fails when the library's line coverage drops under 80%.
+  coverage:
+    name: Coverage (linux-amd64, 80% lines)
+    # 24.04 for the same libpqxx reason as linux-build.
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        # PostgreSQL 16 with pgvector, which the semantic search queries need.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hms_test
+          POSTGRES_PASSWORD: hms_test_pw
+          POSTGRES_DB: hms_shared_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hms_test -d hms_shared_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      HMS_MQTT_TEST_BROKER: 127.0.0.1
+      HMS_MQTT_TEST_PORT: "18830"
+      # Anonymous broker: any name is accepted, and giving one exercises the
+      # client's credential path.
+      HMS_MQTT_TEST_USER: ci
+      HMS_MQTT_TEST_PASS: ci
+      HMS_PG_TEST_HOST: 127.0.0.1
+      HMS_PG_TEST_PORT: "5432"
+      HMS_PG_TEST_USER: hms_test
+      HMS_PG_TEST_PASSWORD: hms_test_pw
+      HMS_PG_TEST_DATABASE: hms_shared_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install deps (apt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libspdlog-dev libyaml-cpp-dev nlohmann-json3-dev \
+            libpqxx-dev libpq-dev \
+            libpaho-mqtt-dev libpaho-mqttpp-dev \
+            libcurl4-openssl-dev libssl-dev catch2 \
+            mosquitto
+          pipx install gcovr==7.2
+
+      - name: Start MQTT broker
+        # Mosquitto 2 with no config file listens on localhost only and
+        # allows anonymous clients.
+        run: mosquitto -p 18830 -d
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug -DHMS_SHARED_BUILD_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="--coverage -O0" -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+
+      - name: Build
+        run: cmake --build build-cov -j$(nproc)
+
+      - name: Test
+        # Serial (the ctest default): the database tests share their tables.
+        run: cd build-cov && ctest --output-on-failure
+
+      - name: Line coverage, library sources only (fails under 80%)
+        run: |
+          gcovr --root . \
+            --filter '(common|config|db|llm|mqtt)/(src|include)/' \
+            --txt --print-summary \
+            --fail-under-line 80 \
+            build-cov/CMakeFiles
+
   # ── Windows (vcpkg, mirrors hms-cpap) ──────────────────────────────────────
   windows-build:
     name: Build & Test (windows-x64)
