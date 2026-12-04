@@ -54,7 +54,7 @@ TEST_CASE("A pool builds its libpq connection string from the config", "[db][poo
     c.pool_size = 0;   // no connection is attempted
     DbPool pool(c);
     REQUIRE(pool.connection_string() ==
-            "host=127.0.0.1 port=1 user=reader password=secret dbname=events");
+            "host='127.0.0.1' port=1 user='reader' password='secret' dbname='events'");
     auto s = pool.stats();
     REQUIRE(s.total_connections == 0);
     REQUIRE(s.available_connections == 0);
@@ -112,17 +112,13 @@ TEST_CASE("A moved connection guard returns its connection exactly once", "[db][
     REQUIRE(s.total_connections == 1);
 }
 
-// Hidden ([.]): FAILS on macOS (libc++), kept as the evidence for a reported
-// bug. With every connection lent out and the pool at full size, acquire()
-// waits with cv_.wait_until(lock, max(now, next_retry_at_)), and
-// next_retry_at_ is still {} because no backfill ever failed, so the deadline
-// is "now": the wait returns at once and the loop spins a core for the full
-// ten seconds. libc++ returns from a wait whose deadline has passed WITHOUT
-// releasing the mutex, so the guard being returned cannot take the lock to
-// hand its connection back either, and acquire() throws "pool exhausted".
-// Run it with: db_tests "[bug]"
+// With every connection lent out and the pool at full size, acquire() used to
+// wait until max(now, next_retry_at_), and next_retry_at_ was still {} because
+// no backfill had failed, so the deadline was "now": the loop spun a core for
+// the full ten seconds, and on macOS (libc++) the connection being handed back
+// never got the lock, so acquire() threw "pool exhausted".
 TEST_CASE("acquire on a fully lent-out pool waits for a connection to come back",
-          "[.][bug][db][pool][pg]") {
+          "[db][pool][pg]") {
     auto pool = pg_test::poolOrSkip(1);
     auto held = std::make_unique<DbPool::ConnectionGuard>(pool->acquire());
 
@@ -219,12 +215,11 @@ TEST_CASE("A dropped connection that cannot be reopened gives up its slot until 
     pg_test::sql(std::string("DROP ROLE ") + kRole);
 }
 
-// Hidden ([.]): FAILS today, kept as the evidence for a reported bug. DbPool
-// writes each value into the libpq connection string unquoted, so a password
-// with a space in it splits the string ("missing \"=\" after ...") and an
-// empty one makes libpq take the next field, "dbname=...", as the password.
-// Run it with: db_tests "[bug]"
-TEST_CASE("A password with a space in it still connects", "[.][bug][db][pool][pg]") {
+// DbPool used to write each value into the libpq connection string unquoted,
+// so a password with a space in it split the string ("missing \"=\" after
+// ...") and an empty one made libpq take the next field, "dbname=...", as the
+// password.
+TEST_CASE("A password with a space in it still connects", "[db][pool][pg]") {
     if (!pg_test::config()) SKIP("HMS_PG_TEST_HOST not set: no PostgreSQL to test against");
     pg_test::sql(std::string("DROP ROLE IF EXISTS ") + kRole);
     pg_test::sql(std::string("CREATE ROLE ") + kRole + " LOGIN PASSWORD 'two words'");

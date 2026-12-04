@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **`DbPool` quotes its connection-string values.** A password with a space
+  in it split the libpq connection string, and an empty one made libpq read
+  the database name as the password.
+- **`DbPool::acquire()` waits on a fully lent-out pool.** With every
+  connection in use it spun a core for ten seconds instead of waiting, and on
+  macOS the connection being handed back could not get in, so it threw "pool
+  exhausted".
+
+### Tests
+- Line coverage of the whole library from 38.5% to 98%: the database pool,
+  queries and event logger against a real PostgreSQL, the LLM client through
+  a local fake HTTP server, the rest of the config sections. CI fails under
+  80%.
+
 ## v1.9.0 (2026-12-03)
 
 ### Added
