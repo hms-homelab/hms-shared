@@ -21,7 +21,24 @@ public:
     using MessageCallback = std::function<void(const std::string& topic,
                                                const std::string& payload)>;
 
+    /// Sees every publish of every MqttClient in the process, before the
+    /// broker does, whether or not a broker is connected or configured.
+    /// Returns true to send the message on to the broker as usual, false to
+    /// keep it off the broker (the tap has it). Unset (the default), publish
+    /// behaves exactly as without it. The tap runs on the publishing thread
+    /// and must not call publish itself.
+    using PublishTap = std::function<bool(const std::string& topic,
+                                          const std::string& payload,
+                                          int qos, bool retain)>;
+    static void setPublishTap(PublishTap tap);
+
+    /// An empty broker makes an offline client: no Paho client is made,
+    /// connect() and subscribe() do nothing, and publish() reaches the tap
+    /// only (true when a tap took it, false otherwise).
     explicit MqttClient(const MqttConfig& config);
+
+    /// No broker configured (see the constructor).
+    bool offline() const { return client_ == nullptr; }
     ~MqttClient() override;
 
     MqttClient(const MqttClient&) = delete;
@@ -44,8 +61,13 @@ public:
     void subscribe(const std::vector<std::string>& topics,
                    MessageCallback callback, int qos = 1);
 
-    /// Thread-safe connection status check
+    /// Thread-safe connection status check: the broker, nothing else.
     bool isConnected() const;
+
+    /// Whether a publish now reaches anyone: the broker is connected, or a
+    /// publish tap is set. Use this to decide whether to publish; use
+    /// isConnected() to report the broker's state.
+    bool canPublish() const;
 
     /// Topic prefix from config
     const std::string& topicPrefix() const { return config_.topic_prefix; }

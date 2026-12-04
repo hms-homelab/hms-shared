@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased (on v1.6.18)
+
+### Added
+- **A publish tap.** `MqttClient::setPublishTap(fn)` sees every publish of
+  every client in the process before the broker does, connected or not, and
+  returns false to keep a message off the broker. Unset, publish behaves as
+  before. A tap that throws is logged and the publish goes on.
+- **An offline client.** An empty `broker` makes no Paho client: `connect()`
+  and `subscribe()` do nothing and `publish()` reaches the tap only. The
+  default broker is still `localhost`, so only a caller that asks for no
+  broker gets this.
+- **`canPublish()`**: true when the broker is connected or a tap is set. For
+  deciding whether to publish; `isConnected()` still reports the broker alone.
+
 ## v1.6.18 (2026-10-04)
 
 ### Fixed
