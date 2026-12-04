@@ -164,3 +164,109 @@ TEST_CASE("A subscribe while retained messages arrive does not deadlock", "[mqtt
     for (int i = 0; i < kRetained; ++i)
         seed.publish(id + "/a/" + std::to_string(i), "", 1, true);
 }
+
+// ── The publish tap and the offline client: no broker needed ──────────────
+
+namespace {
+struct TapRecord {
+    std::mutex m;
+    std::vector<std::string> topics;
+    std::vector<std::string> payloads;
+    std::vector<bool> retains;
+};
+// Clears the process-wide tap when a test ends, pass or fail.
+struct TapGuard { ~TapGuard() { hms::MqttClient::setPublishTap(nullptr); } };
+}  // namespace
+
+TEST_CASE("An empty broker makes an offline client that does nothing", "[mqtt][tap]") {
+    TapGuard guard;
+    hms::MqttConfig c;
+    c.broker = "";  // no broker: offline (the default is "localhost")
+    hms::MqttClient client(c);
+    REQUIRE(client.offline());
+    REQUIRE_FALSE(client.connect());
+    REQUIRE_FALSE(client.isConnected());
+    REQUIRE(client.subscribe("a/b", [](const std::string&, const std::string&) {}));
+    // No tap: an offline publish goes nowhere and says so.
+    REQUIRE_FALSE(client.publish("a/b", "x"));
+    client.disconnect();  // must not throw
+}
+
+TEST_CASE("The tap sees every publish of an offline client", "[mqtt][tap]") {
+    TapGuard guard;
+    auto rec = std::make_shared<TapRecord>();
+    hms::MqttClient::setPublishTap([rec](const std::string& t, const std::string& p, int, bool r) {
+        std::lock_guard lk(rec->m);
+        rec->topics.push_back(t);
+        rec->payloads.push_back(p);
+        rec->retains.push_back(r);
+        return true;
+    });
+    hms::MqttConfig c;
+    c.broker = "";
+    hms::MqttClient a(c), b(c);
+    REQUIRE(a.publish("homeassistant/sensor/x/ahi/config", "{\"name\":\"AHI\"}", 1, true));
+    REQUIRE(b.publish("cpap/x/ahi", "1.4", 0, false));
+    std::lock_guard lk(rec->m);
+    REQUIRE(rec->topics == std::vector<std::string>{"homeassistant/sensor/x/ahi/config", "cpap/x/ahi"});
+    REQUIRE(rec->payloads[1] == "1.4");
+    REQUIRE(rec->retains == std::vector<bool>{true, false});
+}
+
+TEST_CASE("A tap that keeps a message off the broker still reports it delivered", "[mqtt][tap]") {
+    TapGuard guard;
+    int seen = 0;
+    hms::MqttClient::setPublishTap([&seen](const std::string&, const std::string&, int, bool) {
+        ++seen;
+        return false;
+    });
+    hms::MqttConfig c;
+    c.broker = "127.0.0.1";  // a real (but never connected) client
+    c.port = 1;
+    hms::MqttClient client(c);
+    REQUIRE_FALSE(client.offline());
+    REQUIRE(client.publish("cpap/x/ahi", "1.4"));
+    REQUIRE(seen == 1);
+}
+
+TEST_CASE("A tap that sends on leaves an unconnected client failing as before", "[mqtt][tap]") {
+    TapGuard guard;
+    hms::MqttClient::setPublishTap([](const std::string&, const std::string&, int, bool) { return true; });
+    hms::MqttConfig c;
+    c.broker = "127.0.0.1";
+    c.port = 1;
+    hms::MqttClient client(c);
+    REQUIRE_FALSE(client.publish("cpap/x/ahi", "1.4"));  // not connected: same answer as without a tap
+}
+
+TEST_CASE("A tap that throws does not stop the publish", "[mqtt][tap]") {
+    TapGuard guard;
+    hms::MqttClient::setPublishTap([](const std::string&, const std::string&, int, bool) -> bool {
+        throw std::runtime_error("boom");
+    });
+    hms::MqttConfig c;
+    c.broker = "";
+    hms::MqttClient client(c);
+    REQUIRE(client.publish("cpap/x/ahi", "1.4"));  // offline with a tap: delivered to the tap path
+}
+
+TEST_CASE("canPublish is true with a tap even when no broker is connected", "[mqtt][tap]") {
+    TapGuard guard;
+    hms::MqttConfig c;
+    c.broker = "";
+    hms::MqttClient client(c);
+    REQUIRE_FALSE(client.canPublish());
+    hms::MqttClient::setPublishTap([](const std::string&, const std::string&, int, bool) { return true; });
+    REQUIRE(client.canPublish());
+    REQUIRE_FALSE(client.isConnected());  // the broker state is still reported as it is
+}
+
+TEST_CASE("Clearing the tap restores the plain behaviour", "[mqtt][tap]") {
+    TapGuard guard;
+    hms::MqttClient::setPublishTap([](const std::string&, const std::string&, int, bool) { return false; });
+    hms::MqttClient::setPublishTap(nullptr);
+    hms::MqttConfig c;
+    c.broker = "";
+    hms::MqttClient client(c);
+    REQUIRE_FALSE(client.publish("cpap/x/ahi", "1.4"));
+}

@@ -11,9 +11,29 @@
 
 namespace hms {
 
+namespace {
+std::mutex g_tap_mu;
+std::shared_ptr<const MqttClient::PublishTap> g_tap;
+
+std::shared_ptr<const MqttClient::PublishTap> currentTap() {
+    std::lock_guard<std::mutex> lk(g_tap_mu);
+    return g_tap;
+}
+}  // namespace
+
+void MqttClient::setPublishTap(PublishTap tap) {
+    std::lock_guard<std::mutex> lk(g_tap_mu);
+    g_tap = tap ? std::make_shared<const PublishTap>(std::move(tap)) : nullptr;
+}
+
 MqttClient::MqttClient(const MqttConfig& config)
     : config_(config)
 {
+    if (config_.broker.empty()) {
+        spdlog::info("MQTT: no broker configured; publishes reach only a publish tap, if one is set");
+        return;
+    }
+
     std::string broker_uri = "tcp://" + config_.broker + ":" + std::to_string(config_.port);
 
     // Client ID: use configured value or auto-generate from PID
@@ -55,6 +75,7 @@ MqttClient::~MqttClient() {
 }
 
 bool MqttClient::connect() {
+    if (!client_) return false;
     try {
         spdlog::info("MQTT: connecting to {}:{}...", config_.broker, config_.port);
         auto tok = client_->connect(conn_opts_);
@@ -92,6 +113,16 @@ void MqttClient::disconnect() {
 
 bool MqttClient::publish(const std::string& topic, const std::string& payload,
                           int qos, bool retain) {
+    if (auto tap = currentTap()) {
+        bool to_broker = true;
+        try {
+            to_broker = (*tap)(topic, payload, qos, retain);
+        } catch (const std::exception& e) {
+            spdlog::warn("MQTT: publish tap threw on {}: {}", topic, e.what());
+        }
+        if (!to_broker) return true;   // the tap has it
+        if (!client_) return true;     // offline: the tap was the only receiver
+    }
     if (!client_ || !client_->is_connected()) return false;
 
     try {
@@ -142,6 +173,10 @@ void MqttClient::subscribe(const std::vector<std::string>& topics,
 
 bool MqttClient::isConnected() const {
     return client_ && client_->is_connected();
+}
+
+bool MqttClient::canPublish() const {
+    return isConnected() || currentTap() != nullptr;
 }
 
 // --- Paho callbacks ---
