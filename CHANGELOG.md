@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.9.1 - 2026-12-04
+
+### Fixed
+- **`DbPool` quotes its connection-string values.** A password with a space
+  in it split the libpq connection string, and an empty one made libpq read
+  the database name as the password.
+- **`DbPool::acquire()` waits on a fully lent-out pool.** With every
+  connection in use it spun a core for ten seconds instead of waiting, and on
+  macOS the connection being handed back could not get in, so it threw "pool
+  exhausted".
+- **`MqttClient` no longer deadlocks on connect with Paho C 1.3.13** (Ubuntu
+  24.04). Paho calls `connected()` with its lock held, and the "online" status
+  publish asked `is_connected()`, which takes that lock: the client hung for
+  good on its first connect when it had a `topic_prefix`. Present since 1.6.15.
+- **The library links against a distribution's libpqxx on Linux.** It builds
+  as C++17 there (C++20 elsewhere), as hms-cpap does: Debian and Ubuntu build
+  libpqxx as C++17, and a C++20 build of the database code did not link.
+  `-DCMAKE_CXX_STANDARD` still wins.
+- The release's Linux build runs on Ubuntu 24.04: on 26.04 (`ubuntu-latest`)
+  the libpqxx package aborts every program at exit, which failed v1.9.0's.
+
+### Tests
+- Line coverage of the whole library from 38.5% to 98%: the database pool,
+  queries and event logger against a real PostgreSQL, the LLM client through
+  a local fake HTTP server, the rest of the config sections. CI fails under
+  80%.
+
 ## v1.9.0 (2026-12-03)
 
 ### Added

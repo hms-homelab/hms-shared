@@ -113,6 +113,11 @@ void MqttClient::disconnect() {
 
 bool MqttClient::publish(const std::string& topic, const std::string& payload,
                           int qos, bool retain) {
+    return publishImpl(topic, payload, qos, retain, /*known_connected=*/false);
+}
+
+bool MqttClient::publishImpl(const std::string& topic, const std::string& payload,
+                              int qos, bool retain, bool known_connected) {
     if (auto tap = currentTap()) {
         bool to_broker = true;
         try {
@@ -123,7 +128,7 @@ bool MqttClient::publish(const std::string& topic, const std::string& payload,
         if (!to_broker) return true;   // the tap has it
         if (!client_) return true;     // offline: the tap was the only receiver
     }
-    if (!client_ || !client_->is_connected()) return false;
+    if (!client_ || (!known_connected && !client_->is_connected())) return false;
 
     try {
         int effective_qos = retain ? qos : 0;
@@ -186,8 +191,12 @@ void MqttClient::connected(const std::string& cause) {
 
     // Every connect, not just the first: a broker restart publishes the
     // retained LWT "offline", and nothing else would ever replace it.
+    // Without the is_connected() check: Paho C 1.3.13 (Ubuntu 24.04) calls
+    // this with its lock held, and is_connected() takes that lock, so this
+    // thread waited on itself and every other Paho call waited behind it.
     if (!config_.topic_prefix.empty()) {
-        publish(config_.topic_prefix + "/status", "online", 1, true);
+        publishImpl(config_.topic_prefix + "/status", "online", 1, true,
+                    /*known_connected=*/true);
     }
 
     // A copy, so the Paho calls below run without our lock (see subscribe()).

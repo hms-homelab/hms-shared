@@ -17,7 +17,9 @@ jobs:
   # ── Linux artifact ─────────────────────────────────────────────────────────
   linux:
     name: Build linux-amd64
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest (26.04): its libpqxx 7.10 package double-frees at exit,
+    # which aborted test discovery and failed the v1.9.0 release's Linux build.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4

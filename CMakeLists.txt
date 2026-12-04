@@ -1,7 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
-project(hms_shared VERSION 1.9.0 LANGUAGES CXX)
+project(hms_shared VERSION 1.9.1 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+# C++17 on Linux, C++20 elsewhere, as hms-cpap does: the distributions build
+# libpqxx as C++17, and its headers declare other symbols under C++20, so a
+# C++20 build there does not link (undefined pqxx::argument_error). Homebrew's
+# libpqxx is C++20 and MSVC needs 20. An explicit -DCMAKE_CXX_STANDARD wins.
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(CMAKE_CXX_STANDARD 17)
+    else()
+        set(CMAKE_CXX_STANDARD 20)
+    endif()
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ── Dependencies (guarded for FetchContent consumption) ──────────────────────
@@ -154,7 +164,31 @@ if(HMS_SHARED_BUILD_TESTS)
     target_compile_definitions(llm_tests PRIVATE
         LLM_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/llm/tests/fixtures")
 
+    # The client end to end against a fake server on 127.0.0.1. Its server is
+    # written with POSIX sockets, so Windows builds without these tests.
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_sources(llm_tests PRIVATE llm/tests/llm_http_test.cpp)
+        target_link_libraries(llm_tests PRIVATE Threads::Threads)
+    endif()
+
     catch_discover_tests(llm_tests)
+
+    # Database tests. The ones that need PostgreSQL skip unless
+    # HMS_PG_TEST_HOST is set (see db/tests/pg_test_env.h); they create and
+    # drop their own tables, so point them at a throwaway database only.
+    add_executable(db_tests
+        db/tests/db_pool_test.cpp
+        db/tests/api_queries_db_test.cpp
+        db/tests/event_logger_test.cpp
+    )
+
+    target_link_libraries(db_tests PRIVATE
+        hms_shared
+        Catch2::Catch2WithMain
+    )
+
+    catch_discover_tests(db_tests PROPERTIES SKIP_RETURN_CODE 4)
 
     # MQTT tests talk to a real broker; they skip unless HMS_MQTT_TEST_BROKER is set
     add_executable(mqtt_tests

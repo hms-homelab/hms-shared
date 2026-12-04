@@ -5,13 +5,26 @@
 
 namespace hms {
 
+namespace {
+// A libpq connection-string value, quoted: a space, an empty value or a quote
+// in it can no longer split the string or shift the next field into its place.
+std::string connValue(const std::string& v) {
+    std::string out = "'";
+    for (char c : v) {
+        if (c == '\'' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + "'";
+}
+}  // namespace
+
 DbPool::DbPool(const Config& config) : pool_size_(config.pool_size) {
     std::ostringstream oss;
-    oss << "host=" << config.host
+    oss << "host=" << connValue(config.host)
         << " port=" << config.port
-        << " user=" << config.user
-        << " password=" << config.password
-        << " dbname=" << config.database;
+        << " user=" << connValue(config.user)
+        << " password=" << connValue(config.password)
+        << " dbname=" << connValue(config.database);
     conn_string_ = oss.str();
 
     spdlog::info("Initializing database pool (size={}) to {}:{}/{}",
@@ -101,7 +114,12 @@ DbPool::ConnectionGuard DbPool::acquire() {
 
         // Wake up whenever a connection is returned, our backoff window
         // opens, or the overall deadline is reached — whichever comes first.
-        auto wait_until = std::min(deadline, std::max(now, next_retry_at_));
+        // A pool at full size has no backoff window: it waits for a
+        // connection to come back (next_retry_at_ is unset there, and waiting
+        // until it spun the loop on a core for the whole ten seconds).
+        auto wait_until = total_created_ < pool_size_
+            ? std::min(deadline, std::max(now, next_retry_at_))
+            : deadline;
         cv_.wait_until(lock, wait_until);
     }
     lock.unlock();

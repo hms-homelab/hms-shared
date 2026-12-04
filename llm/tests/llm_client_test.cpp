@@ -5,6 +5,7 @@
 #include "../src/llm_tool_format.h"
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 
 using namespace hms;
@@ -932,4 +933,130 @@ TEST_CASE("feedStreamUsage -a malformed line changes nothing", "[llm][usage][str
     feedStreamUsage(LLMProvider::ANTHROPIC, "data: {not json", u);
     feedStreamUsage(LLMProvider::OLLAMA, "", u);
     REQUIRE(u.input_tokens == 5);
+}
+
+TEST_CASE("feedStreamUsage -Gemini takes the usageMetadata of the latest chunk", "[llm][usage][stream]") {
+    LLMUsage u;
+    feedStreamUsage(LLMProvider::GEMINI,
+                    R"(data: {"usageMetadata":{"promptTokenCount":50,"cachedContentTokenCount":20,"candidatesTokenCount":3}})",
+                    u);
+    REQUIRE(u.reported);
+    REQUIRE(u.input_tokens == 30);
+    REQUIRE(u.cache_read_tokens == 20);
+    REQUIRE(u.output_tokens == 3);
+
+    feedStreamUsage(LLMProvider::GEMINI,
+                    R"(data: {"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":8}})", u);
+    REQUIRE(u.output_tokens == 8);
+    REQUIRE(u.cache_read_tokens == 0);
+
+    // A chunk without counts leaves the last ones alone.
+    feedStreamUsage(LLMProvider::GEMINI, R"(data: {"candidates":[]})", u);
+    feedStreamUsage(LLMProvider::GEMINI, R"(data: {"usageMetadata":{}})", u);
+    REQUIRE(u.output_tokens == 8);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Message shapes not covered above
+// ═══════════════════════════════════════════════════════════════════════════
+
+TEST_CASE("buildAnthropicMessages -assistant text goes before its tool_use blocks", "[llm][messages]") {
+    ToolCall tc{"toolu_9", "get_night", {{"date", "d"}}};
+    auto result = buildAnthropicMessages({{"assistant", "Let me check.", {tc}, ""}});
+    auto content = result.messages[0]["content"];
+    REQUIRE(content.size() == 2);
+    REQUIRE(content[0] == json{{"type", "text"}, {"text", "Let me check."}});
+    REQUIRE(content[1]["type"] == "tool_use");
+    REQUIRE(result.system_prompt.empty());
+}
+
+TEST_CASE("buildGeminiMessages -a tool result that is not JSON is wrapped as a result", "[llm][messages]") {
+    auto arr = buildGeminiMessages({{"tool", "72 degrees", {}, "get_weather"}});
+    REQUIRE(arr[0]["parts"][0]["functionResponse"]["response"] == json{{"result", "72 degrees"}});
+}
+
+TEST_CASE("buildGeminiMessages -assistant tool calls become functionCall parts after the text",
+          "[llm][messages]") {
+    ToolCall a{"", "get_night", {{"date", "d1"}}};
+    ToolCall b{"", "get_week", json::object()};
+    auto arr = buildGeminiMessages({{"assistant", "Looking.", {a, b}, ""}});
+    REQUIRE(arr[0]["role"] == "model");
+    const auto& parts = arr[0]["parts"];
+    REQUIRE(parts.size() == 3);
+    REQUIRE(parts[0]["text"] == "Looking.");
+    REQUIRE(parts[1]["functionCall"] == json{{"name", "get_night"}, {"args", {{"date", "d1"}}}});
+    REQUIRE(parts[2]["functionCall"]["name"] == "get_week");
+
+    // Without text, only the calls.
+    auto bare = buildGeminiMessages({{"assistant", "", {a}, ""}});
+    REQUIRE(bare[0]["parts"].size() == 1);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Static helpers
+// ═══════════════════════════════════════════════════════════════════════════
+
+TEST_CASE("base64Encode -pads one and two leftover bytes", "[llm][base64]") {
+    auto enc = [](const std::string& s) {
+        return LLMClient::base64Encode(std::vector<unsigned char>(s.begin(), s.end()));
+    };
+    REQUIRE(enc("") == "");
+    REQUIRE(enc("f") == "Zg==");
+    REQUIRE(enc("fo") == "Zm8=");
+    REQUIRE(enc("foo") == "Zm9v");
+    REQUIRE(enc("foobar") == "Zm9vYmFy");
+    REQUIRE(LLMClient::base64Encode({0xff, 0xfe, 0x00, 0x10}) == "//4AEA==");
+}
+
+TEST_CASE("parseProvider -accepts the aliases in any case, Ollama otherwise", "[llm][provider]") {
+    REQUIRE(LLMClient::parseProvider("OpenAI") == LLMProvider::OPENAI);
+    REQUIRE(LLMClient::parseProvider("chatgpt") == LLMProvider::OPENAI);
+    REQUIRE(LLMClient::parseProvider("Gemini") == LLMProvider::GEMINI);
+    REQUIRE(LLMClient::parseProvider("google") == LLMProvider::GEMINI);
+    REQUIRE(LLMClient::parseProvider("ANTHROPIC") == LLMProvider::ANTHROPIC);
+    REQUIRE(LLMClient::parseProvider("claude") == LLMProvider::ANTHROPIC);
+    REQUIRE(LLMClient::parseProvider("ollama") == LLMProvider::OLLAMA);
+    REQUIRE(LLMClient::parseProvider("something-else") == LLMProvider::OLLAMA);
+    REQUIRE(LLMClient::parseProvider("") == LLMProvider::OLLAMA);
+}
+
+TEST_CASE("providerName -round-trips through parseProvider", "[llm][provider]") {
+    for (auto p : {LLMProvider::OLLAMA, LLMProvider::OPENAI, LLMProvider::GEMINI,
+                   LLMProvider::ANTHROPIC}) {
+        REQUIRE(LLMClient::parseProvider(LLMClient::providerName(p)) == p);
+    }
+    REQUIRE(LLMClient::providerName(LLMProvider::GEMINI) == "gemini");
+}
+
+TEST_CASE("substituteTemplate -replaces every occurrence and leaves unknown keys", "[llm][template]") {
+    auto out = LLMClient::substituteTemplate(
+        "A {class} near the {place}; the {class} moved. {unknown}",
+        {{"class", "cat"}, {"place", "door"}});
+    REQUIRE(out == "A cat near the door; the cat moved. {unknown}");
+    // A value that contains its own placeholder is not expanded again.
+    REQUIRE(LLMClient::substituteTemplate("{x}", {{"x", "{x}{x}"}}) == "{x}{x}");
+}
+
+TEST_CASE("loadPromptFile -reads a whole file, or empty when it cannot", "[llm][template]") {
+    // .string(): on Windows a path converts to a WIDE string only.
+    const std::string path =
+        (std::filesystem::temp_directory_path() / "hms_llm_prompt_test.txt").string();
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << "Line one {x}\nLine two\n";
+    }
+    REQUIRE(LLMClient::loadPromptFile(path) == "Line one {x}\nLine two\n");
+    std::filesystem::remove(path);
+    REQUIRE(LLMClient::loadPromptFile(path).empty());
+}
+
+TEST_CASE("LLMClient -keeps the configuration it was given", "[llm]") {
+    LLMConfig cfg;
+    REQUIRE_FALSE(LLMClient(cfg).isEnabled());
+    cfg.enabled = true;
+    cfg.model = "m";
+    LLMClient client(cfg);
+    REQUIRE(client.isEnabled());
+    REQUIRE(client.config().model == "m");
+    REQUIRE_FALSE(client.supportsForcedTool());   // Ollama by default
 }
