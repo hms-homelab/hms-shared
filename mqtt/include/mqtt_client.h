@@ -80,6 +80,11 @@ private:
 
     static bool topicMatches(const std::string& pattern, const std::string& topic);
 
+    // publish() without asking Paho whether it is connected: for connected(),
+    // which Paho calls with its lock held (see there).
+    bool publishImpl(const std::string& topic, const std::string& payload,
+                     int qos, bool retain, bool known_connected);
+
     MqttConfig config_;
     std::unique_ptr<mqtt::async_client> client_;
     mqtt::connect_options conn_opts_;

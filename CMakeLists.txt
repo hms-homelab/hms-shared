@@ -1,7 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
 project(hms_shared VERSION 1.9.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+# C++17 on Linux, C++20 elsewhere, as hms-cpap does: the distributions build
+# libpqxx as C++17, and its headers declare other symbols under C++20, so a
+# C++20 build there does not link (undefined pqxx::argument_error). Homebrew's
+# libpqxx is C++20 and MSVC needs 20. An explicit -DCMAKE_CXX_STANDARD wins.
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(CMAKE_CXX_STANDARD 17)
+    else()
+        set(CMAKE_CXX_STANDARD 20)
+    endif()
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ── Dependencies (guarded for FetchContent consumption) ──────────────────────
