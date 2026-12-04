@@ -154,7 +154,31 @@ if(HMS_SHARED_BUILD_TESTS)
     target_compile_definitions(llm_tests PRIVATE
         LLM_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/llm/tests/fixtures")
 
+    # The client end to end against a fake server on 127.0.0.1. Its server is
+    # written with POSIX sockets, so Windows builds without these tests.
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_sources(llm_tests PRIVATE llm/tests/llm_http_test.cpp)
+        target_link_libraries(llm_tests PRIVATE Threads::Threads)
+    endif()
+
     catch_discover_tests(llm_tests)
+
+    # Database tests. The ones that need PostgreSQL skip unless
+    # HMS_PG_TEST_HOST is set (see db/tests/pg_test_env.h); they create and
+    # drop their own tables, so point them at a throwaway database only.
+    add_executable(db_tests
+        db/tests/db_pool_test.cpp
+        db/tests/api_queries_db_test.cpp
+        db/tests/event_logger_test.cpp
+    )
+
+    target_link_libraries(db_tests PRIVATE
+        hms_shared
+        Catch2::Catch2WithMain
+    )
+
+    catch_discover_tests(db_tests PROPERTIES SKIP_RETURN_CODE 4)
 
     # MQTT tests talk to a real broker; they skip unless HMS_MQTT_TEST_BROKER is set
     add_executable(mqtt_tests

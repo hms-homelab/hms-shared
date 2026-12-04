@@ -270,3 +270,45 @@ TEST_CASE("Clearing the tap restores the plain behaviour", "[mqtt][tap]") {
     hms::MqttClient client(c);
     REQUIRE_FALSE(client.publish("cpap/x/ahi", "1.4"));
 }
+
+// ── More against a real broker ────────────────────────────────────────────
+
+TEST_CASE("A broker that refuses the connection makes connect return false", "[mqtt]") {
+    hms::MqttConfig c;
+    c.broker = "127.0.0.1";
+    c.port = 1;   // nothing listens here
+    c.username = "someone";
+    c.password = "pw";
+    hms::MqttClient client(c);
+    REQUIRE_FALSE(client.connect());
+    REQUIRE_FALSE(client.isConnected());
+    REQUIRE_FALSE(client.canPublish());
+    REQUIRE_FALSE(client.publish("a/b", "x"));
+}
+
+TEST_CASE("A callback that throws does not stop the messages after it", "[mqtt][broker]") {
+    if (env("HMS_MQTT_TEST_BROKER").empty()) SKIP("HMS_MQTT_TEST_BROKER not set");
+
+    const std::string id = "hms_shared_cb_" + std::to_string(
+        std::chrono::system_clock::now().time_since_epoch().count());
+    auto cfg = brokerConfig();
+    cfg.client_id = id;
+    hms::MqttClient client(cfg);
+    REQUIRE(client.connect());
+
+    Observer obs;
+    REQUIRE(client.subscribe(id + "/+/state", [&](const std::string& topic, const std::string& p) {
+        obs.add(topic + "=" + p);
+        if (p == "bad") throw std::runtime_error("handler failed");
+    }));
+    // Subscribed while connected: the broker has it by the time this returns.
+    REQUIRE(client.publish(id + "/one/state", "bad", 1, false));
+    REQUIRE(client.publish(id + "/two/state", "good", 1, false));
+    // Not matched by the pattern: no callback.
+    REQUIRE(client.publish(id + "/one/other", "ignored", 1, false));
+
+    REQUIRE(waitFor([&] { return obs.size() >= 2; }, std::chrono::seconds(5)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::lock_guard lock(obs.m);
+    REQUIRE(obs.seen == std::vector<std::string>{id + "/one/state=bad", id + "/two/state=good"});
+}
