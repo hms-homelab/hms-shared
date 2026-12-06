@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.2 - 2026-12-06
 
 ### Fixed
 - **`MqttClient` no longer drops a burst of publishes with -12.** Paho holds
