@@ -113,6 +113,33 @@ TEST_CASE("Status returns to online after the broker drops the client", "[mqtt][
     watcher.publish(status, "", 1, true);
 }
 
+// Paho queued at most 100 publishes not yet written to the socket and refused
+// the rest with -12, so a discovery burst at connect lost its tail.
+TEST_CASE("A burst of retained publishes is all accepted", "[mqtt][broker]") {
+    if (env("HMS_MQTT_TEST_BROKER").empty()) SKIP("HMS_MQTT_TEST_BROKER not set");
+    const std::string run = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007);
+    const std::string base = "hms_shared_test/burst_" + run;
+    constexpr int kBurst = 500;
+
+    auto cfg = brokerConfig();
+    cfg.client_id = "hms_shared_burst_" + run;
+    hms::MqttClient client(cfg);
+    REQUIRE(client.connect());
+
+    int accepted = 0;
+    // Big enough that the socket cannot keep up and Paho has to queue, the
+    // way a slower box or broker makes a discovery burst queue.
+    const std::string payload(64 * 1024, 'x');
+    for (int i = 0; i < kBurst; ++i)
+        if (client.publish(base + "/" + std::to_string(i), payload, 1, true)) ++accepted;
+    CHECK(accepted == kBurst);
+
+    // Leave no retained message behind on the broker.
+    for (int i = 0; i < kBurst; ++i) client.publish(base + "/" + std::to_string(i), "", 1, true);
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+}
+
 // subscribe() held the client's lock across the Paho subscribe and its wait,
 // while Paho's receive thread held Paho's lock to deliver a message into that
 // same lock. A second subscribe made while the first one's retained messages
