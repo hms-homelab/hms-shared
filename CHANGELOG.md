@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **`MqttClient` no longer drops a burst of publishes with -12.** Paho holds
+  at most 100 publishes that have not reached the socket yet, even while
+  connected, and refuses the rest with "No more messages can be buffered".
+  Whenever the broker or the network reads slower than a service publishes
+  (Home Assistant discovery and retained states at connect are well over
+  100), the tail of the burst was lost. The client now has room for
+  `kMaxQueuedPublishes` (10000). Off-line sending stays off.
+
 ## 1.9.1 - 2026-12-04
 
 ### Fixed

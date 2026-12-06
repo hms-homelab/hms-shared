@@ -32,6 +32,10 @@ public:
                                           int qos, bool retain)>;
     static void setPublishTap(PublishTap tap);
 
+    /// Publishes Paho may hold before they reach the socket (its default is
+    /// 100, which one discovery burst exceeds).
+    static constexpr int kMaxQueuedPublishes = 10000;
+
     /// An empty broker makes an offline client: no Paho client is made,
     /// connect() and subscribe() do nothing, and publish() reaches the tap
     /// only (true when a tap took it, false otherwise).

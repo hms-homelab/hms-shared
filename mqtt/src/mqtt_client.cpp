@@ -46,7 +46,15 @@ MqttClient::MqttClient(const MqttConfig& config)
         ? ("hms_" + std::to_string(pid))
         : config_.client_id;
 
-    client_ = std::make_unique<mqtt::async_client>(broker_uri, cid);
+    // Paho queues at most 100 publishes not yet written to the socket, even
+    // while connected, and refuses the rest with -12 ("No more messages can
+    // be buffered"). A service announcing itself (Home Assistant discovery,
+    // its retained states) sends more than that in one go, so the queue gets
+    // room for a burst. Off-line sending stays off: publish() still refuses
+    // while disconnected.
+    mqtt::create_options create_opts;
+    create_opts.set_max_buffered_messages(kMaxQueuedPublishes);
+    client_ = std::make_unique<mqtt::async_client>(broker_uri, cid, create_opts);
     client_->set_callback(*this);
 
     auto builder = mqtt::connect_options_builder()
