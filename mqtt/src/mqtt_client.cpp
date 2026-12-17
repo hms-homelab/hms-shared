@@ -52,7 +52,10 @@ MqttClient::MqttClient(const MqttConfig& config)
     // its retained states) sends more than that in one go, so the queue gets
     // room for a burst. Off-line sending stays off: publish() still refuses
     // while disconnected.
-    mqtt::create_options create_opts;
+    // A kept session speaks MQTT 5 (see the connect options below), and Paho
+    // only makes an MQTT 5 connect on a client created for it.
+    mqtt::create_options create_opts =
+        config_.clean_session ? mqtt::create_options() : mqtt::create_options(MQTTVERSION_5);
     create_opts.set_max_buffered_messages(kMaxQueuedPublishes);
     client_ = std::make_unique<mqtt::async_client>(broker_uri, cid, create_opts);
     client_->set_callback(*this);
@@ -64,7 +67,8 @@ MqttClient::MqttClient(const MqttConfig& config)
     // the disconnect; do not give it the client_id of a kept session.
     auto builder = config_.clean_session
         ? mqtt::connect_options_builder().clean_session(true)
-        : mqtt::connect_options_builder::v5()
+        : mqtt::connect_options_builder()   // v5() is not in Paho C++ 1.2 (Ubuntu 24.04)
+              .mqtt_version(MQTTVERSION_5)
               .clean_start(false)
               .properties({mqtt::property(mqtt::property::SESSION_EXPIRY_INTERVAL,
                                           config_.session_expiry_s)});
