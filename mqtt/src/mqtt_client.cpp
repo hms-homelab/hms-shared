@@ -52,7 +52,10 @@ MqttClient::MqttClient(const MqttConfig& config)
     // its retained states) sends more than that in one go, so the queue gets
     // room for a burst. Off-line sending stays off: publish() still refuses
     // while disconnected.
-    mqtt::create_options create_opts;
+    // A kept session speaks MQTT 5 (see the connect options below), and Paho
+    // only makes an MQTT 5 connect on a client created for it.
+    mqtt::create_options create_opts =
+        config_.clean_session ? mqtt::create_options() : mqtt::create_options(MQTTVERSION_5);
     create_opts.set_max_buffered_messages(kMaxQueuedPublishes);
     client_ = std::make_unique<mqtt::async_client>(broker_uri, cid, create_opts);
     client_->set_callback(*this);
@@ -71,6 +74,21 @@ MqttClient::MqttClient(const MqttConfig& config)
     }
 
     conn_opts_ = builder.finalize();
+
+    // A kept session needs MQTT 5: clean start off alone is not enough, since
+    // a session expiry of 0 (the default) still ends it at the disconnect.
+    // Set on conn_opts_ itself, after the copy above: Paho C++ 1.2 (Ubuntu
+    // 24.04) does not re-point the properties when connect options are copied,
+    // so properties given to the builder dangled (a crash, or no expiry).
+    // The clean client is left as it always was; it may connect as MQTT 5 with
+    // clean start off, but with no expiry its session ends at the disconnect,
+    // so do not give it the client_id of a kept session.
+    if (!config_.clean_session) {
+        conn_opts_.set_mqtt_version(MQTTVERSION_5);
+        conn_opts_.set_clean_start(false);
+        conn_opts_.set_properties({mqtt::property(mqtt::property::SESSION_EXPIRY_INTERVAL,
+                                                  config_.session_expiry_s)});
+    }
 
     if (!config_.username.empty()) {
         conn_opts_.set_user_name(config_.username);
@@ -139,7 +157,7 @@ bool MqttClient::publishImpl(const std::string& topic, const std::string& payloa
     if (!client_ || (!known_connected && !client_->is_connected())) return false;
 
     try {
-        int effective_qos = retain ? qos : 0;
+        int effective_qos = (retain || config_.publish_exact_qos) ? qos : 0;
         client_->publish(topic, payload.data(), payload.size(),
                          effective_qos, retain);
         return true;
