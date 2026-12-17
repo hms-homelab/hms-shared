@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`MqttConfig::clean_session = false` keeps a session on the broker.** With a
+  fixed `client_id`, its subscriptions survive a disconnect and the QoS 1 and 2
+  messages sent while it was away arrive on the next connect. Such a client
+  connects as MQTT 5 with clean start off and a session expiry of
+  `session_expiry_s` (default one day): with MQTT 5, clean start off alone
+  still ends the session at the disconnect. Subscribe before `connect()` so
+  the replayed messages find their callback.
+- **`MqttConfig::publish_exact_qos = true` sends a non-retained publish at the
+  QoS asked for.** By default it still goes at QoS 0, which a broker does not
+  keep for an absent session.
+- Both default to the old behaviour; nothing changes for an existing client.
+
 ## 1.9.2 - 2026-12-06
 
 ### Fixed

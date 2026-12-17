@@ -57,9 +57,18 @@ MqttClient::MqttClient(const MqttConfig& config)
     client_ = std::make_unique<mqtt::async_client>(broker_uri, cid, create_opts);
     client_->set_callback(*this);
 
-    auto builder = mqtt::connect_options_builder()
-        .automatic_reconnect(std::chrono::seconds(1), std::chrono::seconds(64))
-        .clean_session(true)
+    // A kept session needs MQTT 5: clean start off alone is not enough, since
+    // a session expiry of 0 (the default) still ends it at the disconnect.
+    // The clean one is left as it always was. It may connect as MQTT 5 with
+    // clean start off, but with no session expiry its session still ends at
+    // the disconnect; do not give it the client_id of a kept session.
+    auto builder = config_.clean_session
+        ? mqtt::connect_options_builder().clean_session(true)
+        : mqtt::connect_options_builder::v5()
+              .clean_start(false)
+              .properties({mqtt::property(mqtt::property::SESSION_EXPIRY_INTERVAL,
+                                          config_.session_expiry_s)});
+    builder.automatic_reconnect(std::chrono::seconds(1), std::chrono::seconds(64))
         .keep_alive_interval(std::chrono::seconds(60))
         .connect_timeout(std::chrono::seconds(10));
 
@@ -139,7 +148,7 @@ bool MqttClient::publishImpl(const std::string& topic, const std::string& payloa
     if (!client_ || (!known_connected && !client_->is_connected())) return false;
 
     try {
-        int effective_qos = retain ? qos : 0;
+        int effective_qos = (retain || config_.publish_exact_qos) ? qos : 0;
         client_->publish(topic, payload.data(), payload.size(),
                          effective_qos, retain);
         return true;

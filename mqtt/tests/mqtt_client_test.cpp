@@ -339,3 +339,81 @@ TEST_CASE("A callback that throws does not stop the messages after it", "[mqtt][
     std::lock_guard lock(obs.m);
     REQUIRE(obs.seen == std::vector<std::string>{id + "/one/state=bad", id + "/two/state=good"});
 }
+
+// ── Persistent sessions ───────────────────────────────────────────────────
+
+namespace {
+
+// Registers a session (kept on the broker unless clean), then leaves.
+void registerAndLeave(const std::string& id, const std::string& topic, bool clean = false) {
+    auto cfg = brokerConfig();
+    cfg.client_id = id;
+    cfg.clean_session = clean;
+    hms::MqttClient c(cfg);
+    c.subscribe(topic, [](const std::string&, const std::string&) {}, 1);
+    REQUIRE(c.connect());
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the SUBACK
+    c.disconnect();
+}
+
+// Comes back as the same id, subscribed before connect, and counts what arrives.
+size_t comeBack(const std::string& id, const std::string& topic, bool clean) {
+    auto cfg = brokerConfig();
+    cfg.client_id = id;
+    cfg.clean_session = clean;
+    hms::MqttClient c(cfg);
+    Observer obs;
+    c.subscribe(topic, [&](const std::string&, const std::string& p) { obs.add(p); }, 1);
+    REQUIRE(c.connect());
+    waitFor([&] { return obs.size() >= 3; }, std::chrono::seconds(3));
+    const size_t n = obs.size();
+    c.disconnect();
+    return n;
+}
+
+void sendThree(const std::string& topic, bool exact_qos) {
+    auto cfg = brokerConfig();
+    cfg.client_id = topic + "_pub";
+    cfg.publish_exact_qos = exact_qos;
+    hms::MqttClient pub(cfg);
+    REQUIRE(pub.connect());
+    for (int i = 1; i <= 3; ++i) REQUIRE(pub.publish(topic, "m" + std::to_string(i), 1, false));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));   // the PUBACKs
+    pub.disconnect();
+}
+
+std::string uniqueId(const char* base) {
+    return std::string(base) + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+}
+
+}  // namespace
+
+TEST_CASE("A persistent session gets the messages sent while it was away", "[mqtt][broker]") {
+    if (env("HMS_MQTT_TEST_BROKER").empty()) SKIP("HMS_MQTT_TEST_BROKER not set");
+    const std::string id = uniqueId("hms_shared_persist_");
+    const std::string topic = id + "/inbox";
+    registerAndLeave(id, topic);
+    sendThree(topic, /*exact_qos=*/true);
+    REQUIRE(comeBack(id, topic, /*clean=*/false) == 3);
+    comeBack(id, topic, /*clean=*/true);   // ends the session on the broker
+}
+
+TEST_CASE("By default a non-retained publish is QoS 0 and not kept for an absent session",
+          "[mqtt][broker]") {
+    if (env("HMS_MQTT_TEST_BROKER").empty()) SKIP("HMS_MQTT_TEST_BROKER not set");
+    const std::string id = uniqueId("hms_shared_qos0_");
+    const std::string topic = id + "/inbox";
+    registerAndLeave(id, topic);
+    sendThree(topic, /*exact_qos=*/false);
+    REQUIRE(comeBack(id, topic, /*clean=*/false) == 0);
+    comeBack(id, topic, /*clean=*/true);
+}
+
+TEST_CASE("A default client's session ends when it disconnects", "[mqtt][broker]") {
+    if (env("HMS_MQTT_TEST_BROKER").empty()) SKIP("HMS_MQTT_TEST_BROKER not set");
+    const std::string id = uniqueId("hms_shared_clean_");
+    const std::string topic = id + "/inbox";
+    registerAndLeave(id, topic, /*clean=*/true);
+    sendThree(topic, /*exact_qos=*/true);
+    REQUIRE(comeBack(id, topic, /*clean=*/true) == 0);
+}
