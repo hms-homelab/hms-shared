@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 - 2026-12-16
 
 ### Added
 - **`MqttConfig::clean_session = false` keeps a session on the broker.** With a
