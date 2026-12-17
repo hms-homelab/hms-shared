@@ -60,19 +60,9 @@ MqttClient::MqttClient(const MqttConfig& config)
     client_ = std::make_unique<mqtt::async_client>(broker_uri, cid, create_opts);
     client_->set_callback(*this);
 
-    // A kept session needs MQTT 5: clean start off alone is not enough, since
-    // a session expiry of 0 (the default) still ends it at the disconnect.
-    // The clean one is left as it always was. It may connect as MQTT 5 with
-    // clean start off, but with no session expiry its session still ends at
-    // the disconnect; do not give it the client_id of a kept session.
-    auto builder = config_.clean_session
-        ? mqtt::connect_options_builder().clean_session(true)
-        : mqtt::connect_options_builder()   // v5() is not in Paho C++ 1.2 (Ubuntu 24.04)
-              .mqtt_version(MQTTVERSION_5)
-              .clean_start(false)
-              .properties({mqtt::property(mqtt::property::SESSION_EXPIRY_INTERVAL,
-                                          config_.session_expiry_s)});
-    builder.automatic_reconnect(std::chrono::seconds(1), std::chrono::seconds(64))
+    auto builder = mqtt::connect_options_builder()
+        .automatic_reconnect(std::chrono::seconds(1), std::chrono::seconds(64))
+        .clean_session(true)
         .keep_alive_interval(std::chrono::seconds(60))
         .connect_timeout(std::chrono::seconds(10));
 
@@ -84,6 +74,21 @@ MqttClient::MqttClient(const MqttConfig& config)
     }
 
     conn_opts_ = builder.finalize();
+
+    // A kept session needs MQTT 5: clean start off alone is not enough, since
+    // a session expiry of 0 (the default) still ends it at the disconnect.
+    // Set on conn_opts_ itself, after the copy above: Paho C++ 1.2 (Ubuntu
+    // 24.04) does not re-point the properties when connect options are copied,
+    // so properties given to the builder dangled (a crash, or no expiry).
+    // The clean client is left as it always was; it may connect as MQTT 5 with
+    // clean start off, but with no expiry its session ends at the disconnect,
+    // so do not give it the client_id of a kept session.
+    if (!config_.clean_session) {
+        conn_opts_.set_mqtt_version(MQTTVERSION_5);
+        conn_opts_.set_clean_start(false);
+        conn_opts_.set_properties({mqtt::property(mqtt::property::SESSION_EXPIRY_INTERVAL,
+                                                  config_.session_expiry_s)});
+    }
 
     if (!config_.username.empty()) {
         conn_opts_.set_user_name(config_.username);
