@@ -465,14 +465,16 @@ std::optional<std::string> LLMClient::generateAnthropic(const std::string& promp
 
     if (!response) return std::nullopt;
 
-    try {
-        auto j = nlohmann::json::parse(response.value());
-        auto text = anthropicText(j);
-        if (!text.empty()) return text;
-    } catch (const std::exception& e) {
-        std::cerr << "LLM: Failed to parse Anthropic response: " << e.what() << std::endl;
+    auto j = nlohmann::json::parse(response.value(), nullptr, false);
+    if (j.is_discarded()) {
+        std::cerr << "LLM: Failed to parse Anthropic response: not JSON" << std::endl;
+        return std::nullopt;
     }
-    return std::nullopt;
+    std::string problem;
+    auto text = tool_format::anthropicResponseText(j, problem);
+    if (!problem.empty())
+        std::cerr << "LLM: Anthropic response: " << problem << std::endl;
+    return text;
 }
 
 // ─── OLLAMA VISION ──────────────────────────────────────────────────────────
@@ -638,14 +640,16 @@ std::optional<std::string> LLMClient::generateAnthropicVision(const std::string&
 
     if (!response) return std::nullopt;
 
-    try {
-        auto j = nlohmann::json::parse(response.value());
-        auto text = anthropicText(j);
-        if (!text.empty()) return text;
-    } catch (const std::exception& e) {
-        std::cerr << "LLM: Failed to parse Anthropic vision response: " << e.what() << std::endl;
+    auto j = nlohmann::json::parse(response.value(), nullptr, false);
+    if (j.is_discarded()) {
+        std::cerr << "LLM: Failed to parse Anthropic vision response: not JSON" << std::endl;
+        return std::nullopt;
     }
-    return std::nullopt;
+    std::string problem;
+    auto text = tool_format::anthropicResponseText(j, problem);
+    if (!problem.empty())
+        std::cerr << "LLM: Anthropic vision response: " << problem << std::endl;
+    return text;
 }
 
 // ─── Base64 Encode ──────────────────────────────────────────────────────────
@@ -690,7 +694,10 @@ std::string LLMClient::base64Encode(const std::vector<unsigned char>& data) {
 
 bool LLMClient::supportsForcedTool() const {
     // Ollama's /api/chat accepts `tools` but has no tool_choice equivalent.
-    return config_.provider != LLMProvider::OLLAMA;
+    // Current Claude models refuse a forced tool_choice, so it goes as "auto"
+    // (applyToolChoice) and this client cannot promise the call.
+    return config_.provider != LLMProvider::OLLAMA &&
+           config_.provider != LLMProvider::ANTHROPIC;
 }
 
 LLMToolResponse LLMClient::generateWithTools(
@@ -1147,7 +1154,13 @@ void applyToolChoice(json& req, LLMProvider provider, const std::string& tool) {
                                   {"function", {{"name", tool}}}};
             break;
         case LLMProvider::ANTHROPIC:
-            req["tool_choice"] = {{"type", "tool"}, {"name", tool}};
+            // Claude Sonnet 5.5, Opus 5.5 and Fable 5.1+ answer tool_choice
+            // "tool" or "any" with a 400 ("type \"tool\" and \"any\" are not
+            // supported for this model"), which killed every forced round.
+            // "auto" is what every Claude model accepts; the force is then the
+            // caller's to check (supportsForcedTool() is false here), as for
+            // Ollama.
+            req["tool_choice"] = {{"type", "auto"}};
             break;
         case LLMProvider::GEMINI:
             // Gemini nests this under its own top-level key, and BOTH halves
@@ -1406,28 +1419,89 @@ LLMToolResponse parseOpenAIToolResponse(const json& j) {
     return result;
 }
 
+namespace {
+
+// A string field, or "" when it is missing, null or not a string. Every
+// Anthropic field is read through this: json::value() throws on a key that is
+// present but null, and the API does send nulls (stop_reason mid-stream,
+// stop_details.category).
+std::string anthropicStr(const json& o, const char* key) {
+    if (!o.is_object()) return {};
+    auto it = o.find(key);
+    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+}  // namespace
+
 LLMToolResponse parseAnthropicToolResponse(const json& j) {
     LLMToolResponse result;
+    if (!j.is_object()) return result;
 
-    if (j.contains("stop_reason")) {
-        result.stop_reason = j["stop_reason"].get<std::string>();
-    }
-    if (j.contains("content")) {
-        result.provider_content = j["content"];
-        for (const auto& block : j["content"]) {
-            if (block["type"] == "text") {
-                result.text = block["text"].get<std::string>();
-            } else if (block["type"] == "tool_use") {
+    result.stop_reason = anthropicStr(j, "stop_reason");
+    auto c = j.find("content");
+    if (c != j.end() && c->is_array()) {
+        result.provider_content = *c;
+        std::string text;
+        bool has_text = false;
+        for (const auto& block : *c) {
+            if (!block.is_object()) continue;
+            const auto type = anthropicStr(block, "type");
+            if (type == "text") {
+                // Every text block, in order: an answer can come in several.
+                text += anthropicStr(block, "text");
+                has_text = true;
+            } else if (type == "tool_use") {
                 ToolCall call;
-                call.id = block["id"].get<std::string>();
-                call.name = block["name"].get<std::string>();
-                call.arguments = block["input"];
+                call.id = anthropicStr(block, "id");
+                call.name = anthropicStr(block, "name");
+                auto in = block.find("input");
+                call.arguments = in != block.end() && in->is_object() ? *in : json::object();
                 result.tool_calls.push_back(std::move(call));
             }
+            // thinking, redacted_thinking, fallback, server-tool blocks: kept in
+            // provider_content for the replay, never read as answer text.
         }
+        if (has_text && !text.empty()) result.text = text;
     }
     result.usage = parseUsage(LLMProvider::ANTHROPIC, j);
     return result;
+}
+
+std::optional<std::string> anthropicResponseText(const json& j, std::string& problem) {
+    problem.clear();
+    if (!j.is_object()) {
+        problem = "the response was not a JSON object";
+        return std::nullopt;
+    }
+    if (anthropicStr(j, "type") == "error" || j.contains("error")) {
+        auto e = j.find("error");
+        const auto msg = e != j.end() ? anthropicStr(*e, "message") : std::string();
+        problem = "error: " + (msg.empty() ? std::string("no message") : msg);
+        return std::nullopt;
+    }
+    const auto stop = anthropicStr(j, "stop_reason");
+    if (stop == "refusal") {
+        std::string category;
+        if (auto d = j.find("stop_details"); d != j.end()) category = anthropicStr(*d, "category");
+        problem = "refusal" + (category.empty() ? std::string() : " (" + category + ")");
+        return std::nullopt;
+    }
+
+    std::string text;
+    auto c = j.find("content");
+    if (c != j.end() && c->is_array())
+        for (const auto& block : *c)
+            if (block.is_object() && anthropicStr(block, "type") == "text")
+                text += anthropicStr(block, "text");
+
+    if (text.empty()) {
+        problem = stop == "max_tokens" ? "max_tokens reached before any text (thinking used it)"
+                                       : "no text block (stop_reason " +
+                                             (stop.empty() ? std::string("none") : stop) + ")";
+        return std::nullopt;
+    }
+    if (stop == "max_tokens") problem = "text cut short at max_tokens";
+    return text;
 }
 
 LLMToolResponse parseGeminiToolResponse(const json& j) {

@@ -28,8 +28,10 @@ nlohmann::json buildGeminiTools(const std::vector<ToolDefinition>& tools);
  * that is wrong silently.
  *
  * A no-op when `tool` is empty, and A NO-OP FOR OLLAMA, whose /api/chat has no
- * equivalent. The caller cannot tell those two apart from the request body, so
- * LLMClient::supportsForcedTool() is what answers "will this actually force".
+ * equivalent. Anthropic gets tool_choice "auto": Claude Sonnet 5.5, Opus 5.5
+ * and Fable 5.1+ answer "tool"/"any" with a 400. The caller cannot tell these
+ * apart from the request body, so LLMClient::supportsForcedTool() is what
+ * answers "will this actually force".
  */
 void applyToolChoice(nlohmann::json& req, LLMProvider provider,
                      const std::string& tool);
@@ -57,6 +59,22 @@ nlohmann::json buildGeminiMessages(const std::vector<ChatMessage>& messages);
 LLMToolResponse parseOllamaToolResponse(const nlohmann::json& j);
 LLMToolResponse parseOpenAIToolResponse(const nlohmann::json& j);
 LLMToolResponse parseAnthropicToolResponse(const nlohmann::json& j);
+
+/**
+ * The answer text of a whole Messages API body (generate, generateVision).
+ *
+ * The text is every `type == "text"` block joined, in order. A thinking,
+ * redacted_thinking, tool_use, fallback or any other block is skipped, and a
+ * null or missing field is never an exception: Claude Sonnet 5.5 and later
+ * put a thinking block FIRST, which is where `content[0]["text"]` threw
+ * "type must be string, but is null".
+ *
+ * nullopt when there is no text to give, with `problem` saying why: an error
+ * body (its message), a refusal (its category), max_tokens spent before any
+ * text, or no text block at all. Text cut short by max_tokens is still
+ * returned, and `problem` says it was cut.
+ */
+std::optional<std::string> anthropicResponseText(const nlohmann::json& j, std::string& problem);
 LLMToolResponse parseGeminiToolResponse(const nlohmann::json& j);
 
 // ─── Stream parsing ────────────────────────────────────────────────────────

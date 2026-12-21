@@ -1,0 +1,21 @@
+{
+  "id": "msg_fixture_01",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-5-5",
+  "content": [
+    {"type": "thinking", "thinking": "", "signature": "EqQBCkYIBxgCKkBfixture"},
+    {"type": "text", "text": "Your night looked steady.", "citations": null},
+    {"type": "text", "text": " Leak stayed low.", "citations": null}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 412,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 188,
+    "service_tier": "standard"
+  }
+}

@@ -236,7 +236,8 @@ public:
         const std::string& force_tool = "");
 
     /// True when this client's provider can honour `force_tool`. False for
-    /// Ollama. Exposed so a caller can refuse to start rather than discover it
+    /// Ollama, and for Anthropic, whose current models refuse a forced
+    /// tool_choice (it is sent as "auto"). Exposed so a caller can refuse to start rather than discover it
     /// one ungrounded answer at a time.
     bool supportsForcedTool() const;
 
