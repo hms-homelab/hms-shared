@@ -1,0 +1,23 @@
+{
+  "id": "msg_fixture_02",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-5-5",
+  "content": [
+    {"type": "redacted_thinking", "data": "EmwKAhgBEgyfixture"},
+    {"type": "fallback", "from": {"model": "claude-sonnet-5-5"}, "to": {"model": "claude-sonnet-5"}},
+    {"type": "thinking", "thinking": null, "signature": null},
+    {"type": "text", "text": "First part.", "citations": null},
+    {"type": "text", "text": null},
+    {"type": "text", "text": " Second part."}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 90,
+    "cache_creation_input_tokens": null,
+    "cache_read_input_tokens": null,
+    "output_tokens": 40
+  }
+}

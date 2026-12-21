@@ -133,11 +133,23 @@ TEST_CASE("applyToolChoice -OpenAI names the function", "[llm][tools][force]") {
     REQUIRE(req["tool_choice"]["function"]["name"] == "explain_leak");
 }
 
-TEST_CASE("applyToolChoice -Anthropic names the tool", "[llm][tools][force]") {
+TEST_CASE("applyToolChoice -Anthropic sends auto, never tool or any", "[llm][tools][force]") {
+    // Claude Sonnet 5.5 answered {"type":"tool"} with HTTP 400 "tool_choice:
+    // type \"tool\" and \"any\" are not supported for this model." (2026-12-01).
     json req;
     applyToolChoice(req, LLMProvider::ANTHROPIC, "explain_leak");
-    REQUIRE(req["tool_choice"]["type"] == "tool");
-    REQUIRE(req["tool_choice"]["name"] == "explain_leak");
+    REQUIRE(req["tool_choice"] == json{{"type", "auto"}});
+    REQUIRE_FALSE(req["tool_choice"].contains("name"));
+}
+
+TEST_CASE("supportsForcedTool -false for Anthropic and Ollama", "[llm][tools][force]") {
+    LLMConfig c;
+    c.provider = LLMProvider::ANTHROPIC;
+    REQUIRE_FALSE(LLMClient(c).supportsForcedTool());
+    c.provider = LLMProvider::OLLAMA;
+    REQUIRE_FALSE(LLMClient(c).supportsForcedTool());
+    c.provider = LLMProvider::OPENAI;
+    REQUIRE(LLMClient(c).supportsForcedTool());
 }
 
 TEST_CASE("applyPromptCache -Anthropic only, and only when asked", "[llm][cache]") {
@@ -419,6 +431,100 @@ TEST_CASE("parseAnthropicToolResponse -keeps the content blocks as returned", "[
     auto r = parseAnthropicToolResponse({{"stop_reason", "tool_use"}, {"content", content}});
     REQUIRE(r.provider_content == content);
     REQUIRE(r.tool_calls.size() == 1);
+}
+
+// ─── Claude Sonnet 5.5 response shapes (fixtures are synthetic, no user data) ──
+
+static json anthropicFixture(const std::string& name) {
+    std::ifstream f(std::string(LLM_FIXTURE_DIR) + "/" + name);
+    REQUIRE(f.good());
+    return json::parse(f);
+}
+
+TEST_CASE("anthropicResponseText -thinking block first, text after", "[llm][parse][anthropic]") {
+    // The summary failure of 2026-12-01: content[0] is a thinking block, so
+    // content[0]["text"] was null and threw type_error.302.
+    std::string problem;
+    auto t = anthropicResponseText(anthropicFixture("anthropic_thinking_then_text.json"), problem);
+    REQUIRE(t);
+    REQUIRE(*t == "Your night looked steady. Leak stayed low.");
+    REQUIRE(problem.empty());
+}
+
+TEST_CASE("anthropicResponseText -redacted thinking, fallback and null fields tolerated",
+          "[llm][parse][anthropic]") {
+    std::string problem;
+    auto t = anthropicResponseText(anthropicFixture("anthropic_odd_blocks_nulls.json"), problem);
+    REQUIRE(t);
+    REQUIRE(*t == "First part. Second part.");
+}
+
+TEST_CASE("anthropicResponseText -max_tokens spent on thinking is no text, and says so",
+          "[llm][parse][anthropic]") {
+    std::string problem;
+    auto t = anthropicResponseText(anthropicFixture("anthropic_max_tokens_thinking_only.json"), problem);
+    REQUIRE_FALSE(t);
+    REQUIRE(problem.find("max_tokens") != std::string::npos);
+}
+
+TEST_CASE("anthropicResponseText -max_tokens with text returns the text", "[llm][parse][anthropic]") {
+    std::string problem;
+    json j = {{"stop_reason", "max_tokens"},
+              {"content", json::array({{{"type", "thinking"}, {"thinking", ""}, {"signature", "s"}},
+                                       {{"type", "text"}, {"text", "Cut"}}})}};
+    auto t = anthropicResponseText(j, problem);
+    REQUIRE(t);
+    REQUIRE(*t == "Cut");
+    REQUIRE(problem.find("cut short") != std::string::npos);
+}
+
+TEST_CASE("anthropicResponseText -refusal with a null category", "[llm][parse][anthropic]") {
+    std::string problem;
+    auto t = anthropicResponseText(anthropicFixture("anthropic_refusal_null_category.json"), problem);
+    REQUIRE_FALSE(t);
+    REQUIRE(problem == "refusal");
+}
+
+TEST_CASE("anthropicResponseText -an error body is its message", "[llm][parse][anthropic]") {
+    std::string problem;
+    auto t = anthropicResponseText(anthropicFixture("anthropic_error_tool_choice.json"), problem);
+    REQUIRE_FALSE(t);
+    REQUIRE(problem.find("tool_choice") != std::string::npos);
+}
+
+TEST_CASE("anthropicResponseText -not an object never throws", "[llm][parse][anthropic]") {
+    std::string problem;
+    REQUIRE_FALSE(anthropicResponseText(json(nullptr), problem));
+    REQUIRE_FALSE(anthropicResponseText(json::array(), problem));
+    REQUIRE_FALSE(anthropicResponseText(json{{"content", nullptr}, {"stop_reason", nullptr}}, problem));
+}
+
+TEST_CASE("parseAnthropicToolResponse -thinking, text in two blocks, tool_use, nulls",
+          "[llm][parse][anthropic]") {
+    auto j = anthropicFixture("anthropic_tool_use_with_thinking.json");
+    LLMToolResponse r;
+    REQUIRE_NOTHROW(r = parseAnthropicToolResponse(j));
+    REQUIRE(r.text == "Checking. Your nights first.");
+    REQUIRE(r.tool_calls.size() == 1);
+    REQUIRE(r.tool_calls[0].name == "get_nights");
+    REQUIRE(r.tool_calls[0].arguments == json{{"days", 30}});
+    REQUIRE(r.stop_reason == "tool_use");
+    REQUIRE(r.provider_content == j["content"]);
+}
+
+TEST_CASE("parseAnthropicToolResponse -null stop_reason and null fields never throw",
+          "[llm][parse][anthropic]") {
+    json j = {{"stop_reason", nullptr},
+              {"content", json::array({{{"type", "text"}, {"text", nullptr}},
+                                       {{"type", "tool_use"}, {"id", nullptr}, {"name", "x"},
+                                        {"input", nullptr}},
+                                       nullptr})}};
+    LLMToolResponse r;
+    REQUIRE_NOTHROW(r = parseAnthropicToolResponse(j));
+    REQUIRE(r.stop_reason.empty());
+    REQUIRE_FALSE(r.text);
+    REQUIRE(r.tool_calls.size() == 1);
+    REQUIRE(r.tool_calls[0].arguments == json::object());
 }
 
 TEST_CASE("buildAnthropicMessages -assistant provider_content is sent back unchanged", "[llm][messages]") {

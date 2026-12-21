@@ -434,7 +434,7 @@ TEST_CASE("generateWithTools -Anthropic lifts the system prompt and asks for the
     REQUIRE(body["system"] == "Be brief.");
     REQUIRE(body["messages"].size() == 1);
     REQUIRE(body["tools"][0]["input_schema"]["type"] == "object");
-    REQUIRE(body["tool_choice"] == json{{"type", "tool"}, {"name", "get_night"}});
+    REQUIRE(body["tool_choice"] == json{{"type", "auto"}});
     REQUIRE(body["cache_control"] == json{{"type", "ephemeral"}});
 }
 

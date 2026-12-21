@@ -1,0 +1,16 @@
+{
+  "id": "msg_fixture_05",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-5-5",
+  "content": [
+    {"type": "thinking", "thinking": "", "signature": "EqQBCkYIBxgCKkBfixture"},
+    {"type": "text", "text": "Checking.", "citations": null},
+    {"type": "text", "text": " Your nights first."},
+    {"type": "tool_use", "id": "toolu_fixture_1", "name": "get_nights", "input": {"days": 30}, "caller": null}
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {"input_tokens": 2048, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 77}
+}
